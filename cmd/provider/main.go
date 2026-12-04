@@ -65,6 +65,7 @@ import (
 	"github.com/upbound/provider-terraform/internal/controller/gc"
 	namespacedworkspace "github.com/upbound/provider-terraform/internal/controller/namespaced"
 	"github.com/upbound/provider-terraform/internal/features"
+	"github.com/upbound/provider-terraform/internal/sharding"
 )
 
 func init() {
@@ -90,6 +91,7 @@ func main() {
 		enableChangeLogs         = app.Flag("enable-changelogs", "Enable support for capturing change logs during reconciliation.").Default("false").Envar("ENABLE_CHANGE_LOGS").Bool()
 		changelogsSocketPath     = app.Flag("changelogs-socket-path", "Path for changelogs socket (if enabled)").Default("/var/run/changelogs/changelogs.sock").Envar("CHANGELOGS_SOCKET_PATH").String()
 		logEncoding              = app.Flag("log-encoding", "Container logging output ending. Possible values: console, json").Default("console").Enum("console", "json")
+		enableWorkspaceSharding  = app.Flag("enable-workspace-sharding", "Enable alpha support for sharding Workspace and ProviderConfig reconciliation across provider replicas. Requires the POD_NAME and POD_NAMESPACE environment variables, and permission to get, list and watch pods in the provider namespace.").Default("false").Envar("ENABLE_WORKSPACE_SHARDING").Bool()
 		enableSecretCache        = app.Flag("enable-secret-cache", "Enable caching of Secret objects. When true, Secrets are served from the informer cache instead of direct API calls. This reduces API server load but increases memory usage.").Default("true").Envar("ENABLE_SECRET_CACHE").Bool()
 	)
 	kingpin.MustParse(app.Parse(os.Args[1:]))
@@ -220,6 +222,19 @@ func main() {
 		namespacedOpts.ChangeLogOptions = &clo
 	}
 
+	// A nil shard identity disables sharding in all controllers.
+	var shardID sharding.Identity
+	if *enableWorkspaceSharding {
+		clusterOpts.Features.Enable(features.EnableAlphaWorkspaceSharding)
+		namespacedOpts.Features.Enable(features.EnableAlphaWorkspaceSharding)
+		log.Info("Alpha feature enabled", "flag", features.EnableAlphaWorkspaceSharding)
+		if *leaderElection {
+			log.Info("Leader election is enabled, so only the leader replica reconciles and Workspace sharding has no effect. Disable leader election to spread reconciliation across replicas.")
+		}
+		shardID, err = sharding.Setup(mgr, log)
+		kingpin.FatalIfError(err, "Cannot setup Workspace sharding")
+	}
+
 	// NOTE: cluster-scoped and namespaced Workspaces share a common
 	// workspace root directory. Update GC setup if they diverge
 	kingpin.FatalIfError(gc.Setup(mgr, workspace.GetTerraformDir(), log, gc.WithInterval(*gcInterval)), "cannot setup Workspace garbage collector controller")
@@ -230,12 +245,12 @@ func main() {
 		clusterOpts.Gate = crdGate
 		namespacedOpts.Gate = crdGate
 		kingpin.FatalIfError(customresourcesgate.Setup(mgr, namespacedOpts), "Cannot setup CRD gate")
-		kingpin.FatalIfError(clusterworkspace.SetupGated(mgr, clusterOpts, *timeout, *pollJitter), "Cannot setup cluster-scoped Workspace controllers")
-		kingpin.FatalIfError(namespacedworkspace.SetupGated(mgr, namespacedOpts, *timeout, *pollJitter), "Cannot setup namespaced Workspace controllers")
+		kingpin.FatalIfError(clusterworkspace.SetupGated(mgr, shardID, clusterOpts, *timeout, *pollJitter), "Cannot setup cluster-scoped Workspace controllers")
+		kingpin.FatalIfError(namespacedworkspace.SetupGated(mgr, shardID, namespacedOpts, *timeout, *pollJitter), "Cannot setup namespaced Workspace controllers")
 	} else {
 		log.Info("Provider has missing RBAC permissions for watching CRDs, controller SafeStart capability will be disabled")
-		kingpin.FatalIfError(clusterworkspace.Setup(mgr, clusterOpts, *timeout, *pollJitter), "Cannot setup cluster-scoped Workspace controllers")
-		kingpin.FatalIfError(namespacedworkspace.Setup(mgr, namespacedOpts, *timeout, *pollJitter), "Cannot setup namespaced Workspace controllers")
+		kingpin.FatalIfError(clusterworkspace.Setup(mgr, shardID, clusterOpts, *timeout, *pollJitter), "Cannot setup cluster-scoped Workspace controllers")
+		kingpin.FatalIfError(namespacedworkspace.Setup(mgr, shardID, namespacedOpts, *timeout, *pollJitter), "Cannot setup namespaced Workspace controllers")
 	}
 	kingpin.FatalIfError(mgr.Start(ctrl.SetupSignalHandler()), "Cannot start controller manager")
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
@@ -28,11 +29,12 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
 	"github.com/upbound/provider-terraform/apis/namespaced/v1beta1"
+	"github.com/upbound/provider-terraform/internal/sharding"
 )
 
 // Setup adds a controller that reconciles ProviderConfigs by accounting for
 // their current usage.
-func Setup(mgr ctrl.Manager, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
+func Setup(mgr ctrl.Manager, id sharding.Identity, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
 	name := providerconfig.ControllerName(v1beta1.ProviderConfigGroupKind)
 
 	of := resource.ProviderConfigKinds{
@@ -50,14 +52,18 @@ func Setup(mgr ctrl.Manager, o controller.Options, timeout time.Duration, pollJi
 		WithOptions(o.ForControllerRuntime()).
 		For(&v1beta1.ProviderConfig{}).
 		Watches(&v1beta1.ProviderConfigUsage{}, &resource.EnqueueRequestForProviderConfig{}).
-		Complete(ratelimiter.NewReconciler(name, r, o.GlobalRateLimiter))
+		Complete(sharding.NewReconciler(mgr.GetClient(), id,
+			func() client.Object { return &v1beta1.ProviderConfig{} },
+			ratelimiter.NewReconciler(name, r, o.GlobalRateLimiter),
+			sharding.WithLogger(o.Logger.WithValues("controller", name)),
+			sharding.WithNotOwnedRequeue(o.PollInterval)))
 }
 
 // SetupGated adds a controller that reconciles ProviderConfigs by accounting for
 // their current usage.
-func SetupGated(mgr ctrl.Manager, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
+func SetupGated(mgr ctrl.Manager, id sharding.Identity, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
 	o.Gate.Register(func() {
-		if err := Setup(mgr, o, timeout, pollJitter); err != nil {
+		if err := Setup(mgr, id, o, timeout, pollJitter); err != nil {
 			mgr.GetLogger().Error(err, "unable to setup reconciler", "gvk", v1beta1.ProviderConfigGroupVersionKind.String())
 		}
 	}, v1beta1.ProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind)
