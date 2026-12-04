@@ -29,4 +29,9 @@ const (
 	// Management Policies. See the below design for more details.
 	// https://github.com/crossplane/crossplane/pull/3531
 	EnableBetaManagementPolicies feature.Flag = "EnableBetaManagementPolicies"
+
+	// EnableAlphaWorkspaceSharding enables alpha support for distributing
+	// Workspace and ProviderConfig reconciliation across the replicas of
+	// the provider Deployment.
+	EnableAlphaWorkspaceSharding feature.Flag = "EnableAlphaWorkspaceSharding"
 )

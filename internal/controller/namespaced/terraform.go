@@ -25,16 +25,17 @@ import (
 
 	"github.com/upbound/provider-terraform/internal/controller/namespaced/config"
 	"github.com/upbound/provider-terraform/internal/controller/namespaced/workspace"
+	"github.com/upbound/provider-terraform/internal/sharding"
 )
 
 // Setup creates all TF controllers with the supplied logger and adds them
-// to the supplied manager.
-func Setup(mgr ctrl.Manager, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
-	for _, setup := range []func(ctrl.Manager, controller.Options, time.Duration, time.Duration) error{
+// to the supplied manager. A nil Identity disables sharding.
+func Setup(mgr ctrl.Manager, id sharding.Identity, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
+	for _, setup := range []func(ctrl.Manager, sharding.Identity, controller.Options, time.Duration, time.Duration) error{
 		config.Setup,
 		workspace.Setup,
 	} {
-		if err := setup(mgr, o, timeout, pollJitter); err != nil {
+		if err := setup(mgr, id, o, timeout, pollJitter); err != nil {
 			return err
 		}
 	}
@@ -42,13 +43,13 @@ func Setup(mgr ctrl.Manager, o controller.Options, timeout time.Duration, pollJi
 }
 
 // SetupGated creates all controllers with the supplied logger and adds them to
-// the supplied manager gated.
-func SetupGated(mgr ctrl.Manager, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
-	for _, setup := range []func(ctrl.Manager, controller.Options, time.Duration, time.Duration) error{
+// the supplied manager gated. A nil Identity disables sharding.
+func SetupGated(mgr ctrl.Manager, id sharding.Identity, o controller.Options, timeout time.Duration, pollJitter time.Duration) error {
+	for _, setup := range []func(ctrl.Manager, sharding.Identity, controller.Options, time.Duration, time.Duration) error{
 		config.SetupGated,
 		workspace.SetupGated,
 	} {
-		if err := setup(mgr, o, timeout, pollJitter); err != nil {
+		if err := setup(mgr, id, o, timeout, pollJitter); err != nil {
 			return err
 		}
 	}
