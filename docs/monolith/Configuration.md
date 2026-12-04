@@ -72,6 +72,96 @@ spec:
 ```
 
 
+## Workspace Sharding (alpha)
+
+By default every replica of the provider reconciles every `Workspace`, so
+running more than one replica does not add throughput. Workspace sharding
+spreads the work across replicas: each `Workspace` and `ProviderConfig` is
+reconciled by exactly one replica, chosen by hashing the object's UID
+(32-bit FNV-1a) modulo the number of replicas.
+
+Enable it with `--enable-workspace-sharding` or the
+`ENABLE_WORKSPACE_SHARDING=true` environment variable. It is disabled by
+default.
+
+Each replica works out its index by listing the running pods owned by its
+own ReplicaSet and sorting them by name. When replicas are added or
+removed, ownership is recomputed automatically. A replica requeues the
+objects it does not own every `--poll` interval, so objects that change
+owner are picked up within one poll interval.
+
+Sharding requires that:
+
+* Leader election is disabled (the default). With leader election only the
+  leader reconciles, and sharding has no effect.
+* The `POD_NAME` and `POD_NAMESPACE` environment variables are set from the
+  downward API.
+* The provider's service account can `get`, `list` and `watch` pods in the
+  provider's namespace.
+
+For example:
+
+```yaml
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: terraform-sharded
+spec:
+  serviceAccountTemplate:
+    metadata:
+      name: provider-terraform
+  deploymentTemplate:
+    spec:
+      replicas: 3
+      selector: {}
+      template:
+        spec:
+          containers:
+            - name: package-runtime
+              args:
+                - --enable-workspace-sharding
+              env:
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provider-terraform-sharding
+  namespace: crossplane-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provider-terraform-sharding
+  namespace: crossplane-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provider-terraform-sharding
+subjects:
+  - kind: ServiceAccount
+    name: provider-terraform
+    namespace: crossplane-system
+```
+
+Then set `spec.runtimeConfigRef.name` in the Provider to `terraform-sharded`.
+
+Each replica keeps its own workspace directory (`/tf`), so a `Workspace`
+that moves to another replica runs `terraform init` again there. Use a
+remote Terraform backend so state is not tied to a replica.
+
+
 ## Workspace Directory Garbage Collection
 
 The provider periodically scans its workspace root directory (`/tf` by
